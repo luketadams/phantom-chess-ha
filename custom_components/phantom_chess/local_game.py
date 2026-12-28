@@ -65,6 +65,9 @@ async def async_start_local_game(self: PhantomChessCoordinator) -> None:
                 await self._local_game_task
             except asyncio.CancelledError:
                 pass
+        # A puzzle or drill left behind would judge this game's moves.
+        self._clear_puzzle()
+        self._clear_drill()
         try:
             await self._async_start_local_game()
         except (Exception, asyncio.CancelledError):
@@ -396,11 +399,7 @@ async def _local_ai_turn(self: PhantomChessCoordinator) -> None:
         _LOGGER.warning("Local AI move %s failed: %s", ai_uci, err)
         delivered = False
     if delivered is False:
-        self._local_game_active = False
-        self._state["local_game_active"] = False
-        self._state["game_status"] = STATUS_PAUSED
-        self.paused = True
-        self.async_set_updated_data(dict(self._state))
+        self._interrupt_local_game()
         await self.hass.services.async_call(
             "persistent_notification", "create",
             {
@@ -539,7 +538,10 @@ async def async_stop_local_game(self: PhantomChessCoordinator) -> None:
         except (asyncio.CancelledError, Exception):
             pass
     if was_active:
-        await self.async_checkpoint("finished")
+        try:
+            await self.async_checkpoint("finished")
+        except (ValueError, OSError):
+            pass  # Already surfaced as journal_error; the game still ends.
     self._saved_game_id = None
     self._clear_puzzle()
     self._clear_drill()

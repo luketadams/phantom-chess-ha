@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 import chess
 
 
+from .game_library import SavedGame
 from .runtime import (  # noqa: F401 — shared names
     AI_VS_AI_TWO_STEP_SETTLE_S,
     BleakClient,
@@ -270,6 +271,18 @@ async def _finalize_two_player_game(self: PhantomChessCoordinator) -> None:
         await self.hass.async_add_executor_job(self._save_two_player_pgn)
     except Exception as err:
         _LOGGER.warning("Two-player: PGN save failed: %s", err)
+    library = getattr(self, "_library", None)
+    if library is not None and self._board.move_stack:
+        try:
+            await library.put(SavedGame.capture(
+                self._board.copy(), status="finished",
+                headers={"Event": "Two players at the board", "White": "White", "Black": "Black",
+                         "Result": self._board.result()},
+            ), recovery=False)
+        except (ValueError, OSError) as err:
+            self._state["journal_error"] = f"Game could not be saved: {err}"
+            _LOGGER.error("Two-player: saving to the library failed: %s", err)
+        self._refresh_library_state()
 
     self.hass.async_create_task(self._build_post_game_review())
     _LOGGER.info(

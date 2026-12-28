@@ -303,6 +303,8 @@ class PhantomLivePositionSensor(PhantomBleBaseSensor):
             # game is active) and to orient the board (flip when playing black).
             "our_color": our_color_resolved,
             "side_to_move": side_to_move,
+            # A pawn moved to its last rank by hand, waiting for its piece.
+            "promotion_pending": getattr(self.coordinator, "promotion_pending", None),
             "last_move": data.get("last_move"),
             "lichess_active": bool(data.get("lichess_active")),
             "local_game_active": bool(data.get("local_game_active")),

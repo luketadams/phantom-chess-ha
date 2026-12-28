@@ -34,6 +34,7 @@ from .runtime import (  # noqa: F401 — shared names
 )
 
 from .const import (
+    PENDING_FRAME_MAX_AGE_SECONDS,
     SETTLE_TIMEOUT_TRIM_SECONDS,
     STATUS_PAUSED,
     UUID_GAME,
@@ -491,6 +492,7 @@ async def _phantom_execute_position(
     if self._physical_operation_lock.locked():
         raise RuntimeError("The board is still moving. Wait for it to finish.")
     async with self._physical_operation_lock:
+        self._pending_settle_frame = self._held_frame = None
         self._state["physical_operation"] = "moving"
         self._state["position_confirmed"] = False
         self.async_set_updated_data(dict(self._state))
@@ -502,6 +504,11 @@ async def _phantom_execute_position(
             self._state["physical_operation"] = "uncertain"
             self.async_set_updated_data(dict(self._state))
             raise
+        finally:
+            # Frames seen during a setup are the magnet's own. Only an
+            # opponent's move can overlap the player's reply; its caller
+            # replays this once the rules position includes that move.
+            self._held_frame, self._pending_settle_frame = self._pending_settle_frame, None
         self._state["position_confirmed"] = confirmed
         self._state["physical_operation"] = "idle" if confirmed else "uncertain"
         self.async_set_updated_data(dict(self._state))
@@ -911,4 +918,13 @@ async def async_phantom_apply_ai_move(self: PhantomChessCoordinator, uci: str) -
     if speech:
         event = self._post_move_event_speech()
         self.hass.async_create_task(self._announce_via_tts((speech + ". " + event).strip(". ")))
+    held, self._held_frame = self._held_frame, None
+    if (
+        held is not None
+        and (online or self._local_game_active)
+        and not (self._ai_vs_ai_active or self._sculpture_active)
+        and self.hass.loop.time() - held[1] <= PENDING_FRAME_MAX_AGE_SECONDS
+    ):
+        # Next loop turn: the caller records this move before the reply.
+        self.hass.loop.call_soon(self._replay_held_frame, held[0], session_board)
     return True

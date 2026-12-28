@@ -413,6 +413,13 @@ async def async_resume_from_phone(self: PhantomChessCoordinator) -> None:
         _LOGGER.error("resume_from_phone: RESET_DETECTION failed: %s", err)
         raise
 
+    # The board now expects this position, so play can continue.
+    self._state["physical_operation"] = "idle"
+    self._state["position_confirmed"] = True
+    if self.paused:
+        await self.async_set_pause(False)
+    self.async_set_updated_data(dict(self._state))
+
     # Clear the AI-move-failed notification if it's still showing.
     try:
         await self.hass.services.async_call(
@@ -640,6 +647,16 @@ async def _on_game_full(
         self._game_id,
         "white" if self._our_color == chess.WHITE else "black",
     )
+
+    if self._processed_moves:
+        # The stream reconnected mid-game: catch up, keep what was recorded.
+        state = event.get("state", {})
+        self._state["lichess_active"] = True
+        self._update_clocks_from_event(state)
+        self.async_set_updated_data(dict(self._state))
+        if state.get("moves"):
+            await self._process_move_list(state["moves"])
+        return
 
     # ── Reset learning-dashboard state for the new game ──────────────────
     # The dashboard's rich Lichess view conditional turns on when

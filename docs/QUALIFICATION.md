@@ -22,10 +22,10 @@ Play as White against level 1 so you control the game's shape.
 | A3 | Capture a piece. | The captured piece is moved to the side tray by the board after its reply, or by you, and the game continues. | Where the piece ended up. |
 | A4 | Castle kingside (move the king two squares, then the rook). | Recorded as O-O; the computer replies normally. | Whether the rook move was needed before the reply. |
 | A5 | Get an en passant capture if the game allows (for example play a pawn to the fifth rank and wait for an adjacent two-square advance). | Recorded as a capture; the captured pawn is removed from its square, not the destination. | Skip if it never arises. |
-| A6 | Promote a pawn (it may take a while at level 1; use the on-screen board to speed things up). | The promotion choice appears on screen; the chosen piece is recorded. Note what the board does physically with the promoted piece. | The piece you used and what the board did. |
+| A6 | Promote a pawn (it may take a while at level 1; use the on-screen board to speed things up). | Moved by hand: "Choose the promotion piece on the dashboard" is spoken and the choice appears on screen; the computer replies after you choose. Moved on screen: the choice appears first. The chosen piece is recorded. Note what the board does physically with the promoted piece. | The piece you used and what the board did. |
 | A7 | While the computer's piece is moving, tap **Pause**. | The move finishes, then play is paused; nothing is lost. **Continue** resumes. | Whether the in-flight move completed. |
 | A8 | **Take back** once on your turn. | Your last move and the computer's reply are both undone; the board moves both pieces back and it is your turn again. | Pieces that did not return. |
-| A9 | **Save & pause**, then **Resume saved game**. | Same position, same side to move. | — |
+| A9 | **Save & pause**, then **Continue**. | Same position, same side to move. | — |
 | A10 | Finish the game by checkmate (either side) or **End game**. | Result shown with a review link; checkmate is spoken. | — |
 | A11 | **Reset board**. | All pieces return to their starting squares; any tray pieces you must place by hand are named in a notification. | Pieces left out of place. |
 
