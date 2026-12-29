@@ -27,6 +27,19 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 
+# Home Assistant publishes its own test plugin, pytest-homeassistant, one
+# release per Home Assistant version. The community package stopped at
+# 2026.10, so newer versions use the official one under the same import name.
+if importlib.util.find_spec("pytest_homeassistant_custom_component") is None:
+    try:
+        import pytest_homeassistant.common as _ha_test_common
+    except ImportError:
+        pass  # minimal environment, handled below
+    else:
+        sys.modules["pytest_homeassistant_custom_component"] = sys.modules["pytest_homeassistant"]
+        sys.modules["pytest_homeassistant_custom_component.common"] = _ha_test_common
+
+
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _PC_DIR = _REPO_ROOT / "custom_components" / "phantom_chess"
 

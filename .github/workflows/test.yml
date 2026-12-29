@@ -65,7 +65,9 @@ jobs:
           PYTHONPATH=. pytest tests/ -v
 
   ha-tests:
-    # Both supported baselines run the complete suite and enforce coverage.
+    # The oldest supported, the baseline and the newest tested Home Assistant
+    # run the complete suite and enforce coverage. From 2026.12 the test plugin
+    # is Home Assistant's own pytest-homeassistant, released with each version.
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -73,16 +75,25 @@ jobs:
         include:
           - python: "3.13"
             ha: "2026.2.3"
-            phacc: "0.13.316"
+            plugin: "pytest-homeassistant-custom-component==0.13.316"
             pytest: "9.0.0"
             coverage: "7.10.6"
             usb: "aiousbwatcher pyserial"
           - python: "3.14"
             ha: "2026.9.3"
-            phacc: "0.13.366"
+            plugin: "pytest-homeassistant-custom-component==0.13.366"
             pytest: "9.0.3"
             coverage: "7.15.4"
-            usb: "aiousbwatcher==1.1.2 serialx==1.8.2"
+            # habluetooth is Home Assistant's own pin; 10.x breaks this version.
+            usb: "aiousbwatcher==1.1.2 serialx==1.8.2 habluetooth==6.26.11"
+          - python: "3.14"
+            ha: "2026.12.4"
+            plugin: "pytest-homeassistant[bluetooth]==2026.12.4"
+            pytest: "9.2.0"
+            coverage: "7.17.3"
+            usb: ""
+            # Home Assistant must alias httpx before respx imports it.
+            addopts: "-p no:respx"
     steps:
       - uses: actions/checkout@v4
       - name: Set up Python ${{ matrix.python }}
@@ -94,7 +105,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install homeassistant==${{ matrix.ha }} \
                       pytest==${{ matrix.pytest }} \
-                      pytest-homeassistant-custom-component==${{ matrix.phacc }} \
+                      "${{ matrix.plugin }}" \
                       ${{ matrix.usb }} 'chess>=1.10.0,<2.0' \
                       coverage==${{ matrix.coverage }}
       - name: Run HA-integration tests with coverage
@@ -102,6 +113,8 @@ jobs:
         # report enforces the fail_under threshold set in pyproject.toml.
         # The package-relative source path is configured under
         # [tool.coverage.run] in pyproject.toml.
+        env:
+          PYTEST_ADDOPTS: ${{ matrix.addopts }}
         run: |
           PYTHONPATH=. coverage run -m pytest tests/ -v
       - name: Coverage report (informational + fail_under gate)
