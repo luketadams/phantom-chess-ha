@@ -546,3 +546,19 @@ async def test_promotion_waits_while_paused(rig):
     with pytest.raises(RuntimeError, match="Resume"):
         await c.async_execute_dashboard_move("e7e8q")
     assert c.promotion_pending == "e7e8" and played(c) == []
+
+
+async def test_swapping_the_pawn_for_the_new_piece_keeps_the_choice_open(rig):
+    """The manual has the player swap the pawn by hand, which may be reported."""
+    c = rig
+    await c.async_start_local_game()
+    set_position(c, PROMOTION)
+    c.board.human("M 1 e7-e8")
+    await settle()
+    c.board.writes.clear()
+    c.board.human("M 1 e8-h5")  # the pawn leaves; not a legal move
+    await settle()
+    assert c.promotion_pending == "e7e8"
+    assert c.board.writes_to(const.UUID_GAME) == []
+    await c.async_execute_dashboard_move("e7e8q")
+    assert played(c)[0] == "e7e8q"

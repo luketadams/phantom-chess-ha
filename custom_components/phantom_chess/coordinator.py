@@ -1091,7 +1091,7 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
         # trying both interpretations against legal_moves and
         # preferring the as-is one when both are legal.
         held_promotion = self.promotion_pending
-        self._pending_promotion = None  # any other move replaces it
+        self._pending_promotion = None  # a legal move replaces it
         try:
             raw_uci = _phantom_to_uci(payload_str)
             if raw_uci and len(raw_uci) >= 4:
@@ -1126,6 +1126,11 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
                     # The sensors cannot tell which piece the pawn becomes.
                     # Hold the move, unverified, until the player chooses.
                     self._hold_promotion(promotion, announce=promotion != held_promotion)
+                    return
+                elif held_promotion:
+                    # Swapping the pawn for the new piece can be reported too.
+                    # Only a legal move replaces a promotion being chosen.
+                    self._hold_promotion(held_promotion, announce=False)
                     return
                 else:
                     _LOGGER.warning(
