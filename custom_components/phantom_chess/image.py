@@ -85,8 +85,9 @@ class PhantomChessBoardImage(CoordinatorEntity[PhantomChessCoordinator], ImageEn
     - `coordinator.data["live_fen"]` — board-only FEN (8 ranks separated by /).
     - `coordinator.data["last_move"]` — UCI move string (e.g. "e2e4"), used to
       highlight the from/to squares. May be None.
-    - `coordinator.player_color` — "white" | "black" | "random". White-at-bottom
-      orientation for "white" or "random"; flipped for "black".
+    - `coordinator._our_color` during a game, otherwise `player_color`
+      ("white" | "black" | "random"). White-at-bottom orientation unless the
+      player is Black.
     """
 
     _attr_has_entity_name = True
@@ -153,7 +154,12 @@ class PhantomChessBoardImage(CoordinatorEntity[PhantomChessCoordinator], ImageEn
     def _current_orientation(self) -> bool:
         # chess.WHITE = True, chess.BLACK = False. White-at-bottom is the
         # default for both "white" and "random" selections.
-        return chess.BLACK if self.coordinator.player_color == "black" else chess.WHITE
+        # A game in progress may use another color than the preference: a
+        # puzzle, a drill, a resumed game or a "random" draw.
+        coord = self.coordinator
+        if (coord._local_game_active or coord._game_id) and coord._our_color is not None:
+            return coord._our_color
+        return chess.BLACK if coord.player_color == "black" else chess.WHITE
 
     def _current_classification(self) -> str | None:
         """Last-move classification (e.g. 'blunder'), or None if unset."""

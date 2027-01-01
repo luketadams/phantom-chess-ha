@@ -39,7 +39,6 @@ class LocalSessionMixin:
     _game_id: str | None
     _phantom_session_initialized: bool
     _last_target_fen: str | None
-    player_color: str
 
     if TYPE_CHECKING:
         # Declared on PhantomChessCoordinator (coordinator.py / protocol.py).
@@ -193,6 +192,8 @@ class LocalSessionMixin:
             raise RuntimeError("The saved-game library is unavailable")
         async with self._local_start_lock:
             if self._local_game_active and (game_id is None or game_id == self._saved_game_id):
+                if self.paused:
+                    await self.async_set_pause(False)
                 return
             # Explicit recovery is allowed to reconcile an uncertain position.
             # Other starts still require a confirmed idle board.
@@ -222,7 +223,6 @@ class LocalSessionMixin:
             self._board = board
             self._analysis_board = board.copy()
             self._our_color = color
-            self.player_color = saved.player_color
             self.ai_level = saved.ai_level
             self._saved_game_id, self._saved_revision = saved.game_id, saved.revision
             self._game_id = None

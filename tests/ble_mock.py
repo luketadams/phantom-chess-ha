@@ -343,6 +343,8 @@ def make_coordinator(
     c._expecting_ai_echo_until = 0.0
     c._activation_settle_until = 0.0
     c._pending_settle_frame = None  # Fix A3 pending-frame replay stash
+    c._held_frame = None
+    c._pending_promotion = None
     c._last_ai_uci = None
     c._last_ai_uci_rotated = None
     c._last_ai_uci_set_at = 0.0

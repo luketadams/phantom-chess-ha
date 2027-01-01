@@ -53,7 +53,6 @@ class PuzzleModeMixin:
     _local_game_active: bool
     _phantom_session_initialized: bool
     paused: bool
-    player_color: str
 
     if TYPE_CHECKING:
         # Declared on PhantomChessCoordinator (coordinator.py and the session
@@ -135,7 +134,6 @@ class PuzzleModeMixin:
             self._board = board
             self._analysis_board = board.copy()
             self._our_color = color
-            self.player_color = "white" if color == chess.WHITE else "black"
             self._saved_game_id = None  # attempts are not saved to the library
             self._game_id = None
             self._processed_moves = 0
@@ -183,7 +181,8 @@ class PuzzleModeMixin:
             except Exception as err:  # noqa: BLE001 — surfaced on the dashboard
                 _LOGGER.warning("Puzzle takeback failed: %s", err)
                 self._state["puzzle_error"] = (
-                    "The wrong move could not be taken back. Put the piece back by hand, then continue."
+                    "The wrong move could not be taken back. End the puzzle, then put any "
+                    "piece the board misses back by hand."
                 )
                 self.paused = True
                 self._state["game_status"] = "paused"
@@ -243,9 +242,12 @@ class PuzzleModeMixin:
         for step, uci in enumerate(remaining):
             if step:
                 await asyncio.sleep(SOLUTION_STEP_DELAY_S)
+            if self._puzzle is not session:
+                return session.summary()  # ended; another game may be running
             if not self._local_game_active or not await self._play_puzzle_move(uci):
                 break
-        self._complete_puzzle()
+        if self._puzzle is session:
+            self._complete_puzzle()
         return session.summary()
 
     # ── finishing ───────────────────────────────────────────────────────

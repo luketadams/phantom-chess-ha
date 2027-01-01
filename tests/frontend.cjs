@@ -42,6 +42,16 @@ const assert=require('node:assert/strict');
  await page.evaluate(()=>{Object.assign(attrs,{side_to_move:'white',move_history_moves:[]});card.hass=hass;});
  await page.evaluate(()=>{attrs.physical_operation='moving';card.hass=hass;});
  assert.equal(await page.getByRole('button',{name:'e2, white pawn',exact:true}).isDisabled(),true);
+ // Pause works while a piece moves; an unconfirmed position still blocks it.
+ assert.equal(await page.getByRole('button',{name:'Pause',exact:true}).isDisabled(),false);
+ await page.evaluate(()=>{attrs.physical_operation='uncertain';card.hass=hass;});
+ assert.equal(await page.getByRole('button',{name:'Pause',exact:true}).isDisabled(),true);
+ // A pawn moved to its last rank on the board asks for its piece here.
+ await page.evaluate(()=>{attrs.physical_operation='idle';attrs.promotion_pending='e7e8';card.hass=hass;});
+ await page.getByRole('group',{name:'Promote pawn'}).getByRole('button',{name:'knight'}).click();
+ assert.equal(await page.evaluate(()=>calls.at(-1).service_data.move),'e7e8n');
+ await page.evaluate(()=>{attrs.promotion_pending=null;card.hass=hass;});
+ assert.equal(await page.getByRole('group',{name:'Promote pawn'}).count(),0);
  await page.evaluate(()=>{attrs.physical_operation='idle';attrs.local_game_active=false;card.setConfig({...config,view:'review'});attrs.saved_games=[{game_id:'g1',white:'<img src=x onerror=alert(1)>',black:'Computer',status:'paused',plies:0,result:'*',updated:'2026-09-05T00:00:00Z'}];card.hass=hass;});
  assert.equal(await page.locator('phantom-chess-card img').count(),0);
  await page.locator('[data-game]').click();

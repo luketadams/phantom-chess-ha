@@ -16,7 +16,7 @@ Play chess on a Phantom robotic chessboard from Home Assistant. The board moves 
 ## Requirements
 
 - A Phantom board. Tested on firmware 0.3.0 and 0.3.3.
-- Home Assistant **2026.2.3 or newer**. Tested on 2026.2.3 and 2026.9.3.
+- Home Assistant **2026.2.3 or newer**. Tested on 2026.2.3, 2026.9.3 and 2026.12.4.
 - Bluetooth that reaches the board. For firmware **0.3.2 and later**, use an [ESPHome Bluetooth proxy](https://esphome.io/components/bluetooth_proxy.html) near the board (any ESP32 works). In testing, direct connections through the Home Assistant host's own Bluetooth adapter failed with these firmware versions.
 - Internet access the first time you play locally, to download the chess engine (75–115 MB).
 

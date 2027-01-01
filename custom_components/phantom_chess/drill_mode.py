@@ -78,7 +78,6 @@ class DrillModeMixin:
     _local_game_active: bool
     _phantom_session_initialized: bool
     paused: bool
-    player_color: str
 
     if TYPE_CHECKING:
         # Declared on PhantomChessCoordinator (coordinator.py and the session
@@ -118,7 +117,6 @@ class DrillModeMixin:
             self._board = board
             self._analysis_board = board.copy()
             self._our_color = color
-            self.player_color = "white" if color == chess.WHITE else "black"
             self._saved_game_id = None
             self._game_id = None
             self._processed_moves = 0

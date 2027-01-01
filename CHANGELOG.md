@@ -42,6 +42,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Take back** on your turn in a local game undoes your move together with the computer's reply. It previously undid only the reply, which the computer then replayed.
 - The dashboard's pause control resolves to the real pause switch on installs whose entity IDs don't use the board's MAC address.
 - Turning **Use Lichess cloud analysis** off now also hides cloud evaluations and opening names fetched earlier in the session; they return when the option is turned back on. Previously a position analysed while the option was on still showed its cloud result (no request was made).
+- Promoting a pawn by hand works: the dashboard asks for the piece, then the move is recorded. The board reports only the squares, so the move was previously ignored and the game could not continue.
+- A move you make while the computer's piece is still moving is kept instead of dropped, and pieces the board moves while setting up are no longer recorded as your moves. Moving the computer's pieces on its turn is ignored.
+- After Bluetooth drops around a move, on-screen move or take back, **Resume saved game** is offered every time. Previously some of these cases left only a reset. **Continue** while disconnected leaves the game paused instead of silently stalled.
+- **End game** finishes the saved game instead of offering it for resume, and ending a puzzle or drill no longer lets it judge the next game's moves.
+- Puzzles, drills and resumed games no longer change your **Play as** setting.
+- Reset clears the previous result; it could show the wrong winner.
+- Two-player games appear in Review.
+- **Pause** is available while a piece is moving.
+- Take back is refused during a puzzle, which takes back wrong tries itself, and Show solution stops if you start another game.
+- Online games: take back removes as many moves as Lichess does, a dropped connection to Lichess keeps the move history, and `resume_from_phone` really resumes play.
+- A partly resolved move report from the board (`N b?-b1`) is no longer shown as its firmware mode, which could make a reset time out.
 - The config-entry v2 → v3 registry migration uses Home Assistant's device-registry helper instead of mapping access that HA 2026.9 deprecates.
 
 ### Verified

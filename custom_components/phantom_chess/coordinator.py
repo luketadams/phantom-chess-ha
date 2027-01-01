@@ -376,6 +376,10 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
         # kept; replayed frames older than PENDING_FRAME_MAX_AGE_SECONDS are
         # discarded. Loop-affine — only touched on the marshalled apply path.
         self._pending_settle_frame: tuple[str, float] | None = None
+        # The stash taken from the last physical operation, for its caller.
+        self._held_frame: tuple[str, float] | None = None
+        # (position, move) of a pawn moved to its last rank by hand.
+        self._pending_promotion: tuple[str, str] | None = None
         # Content-based AI-echo detection. When the integration drives an AI
         # move via snapshot, the firmware emits a sensor-derived `\\x03M ...`
         # notification reflecting the magnet's motion. That echo must NOT be
@@ -666,7 +670,10 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
         # Match move format: "<piece-letter> <from-square>-<to-square>" with
         # optional capture char (x). Piece letter is a single chess letter.
         move_pattern = re.compile(
-            r"^[PNBRQKpnbrqk]\s+[a-h][1-8][-x][a-h][1-8]$"
+            # "?" marks a square the sensors could not resolve ("N b?-b1",
+            # captured live). It is still a move: read as a mode it would
+            # overwrite the HOME that GAME_END is waiting for.
+            r"^[PNBRQKpnbrqk]\s+[a-h?][1-8?][-x][a-h?][1-8?]$"
         )
         if move_pattern.match(text):
             if self._state.get("firmware_last_move") == text:
@@ -993,7 +1000,12 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
         # with a spurious `M 1 e8-g8` after a
         # start_local_game from a previously-active
         # board state.
-        if self.hass.loop.time() < self._activation_settle_until:
+        # An operation still holding the lock has not updated the rules position
+        # yet, so its frames wait too, even just after BLE_MOVE_DONE.
+        if (
+            self.hass.loop.time() < self._activation_settle_until
+            or self._physical_operation_lock.locked()
+        ):
             _LOGGER.debug(
                 "DISCOVERY: skipping post-activation move on uuid=%s  payload=%r (settle window %.1fs remaining)",
                 u, payload_str,
@@ -1078,12 +1090,16 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
         # reported as-is. The integration disambiguates by
         # trying both interpretations against legal_moves and
         # preferring the as-is one when both are legal.
+        held_promotion = self.promotion_pending
+        self._pending_promotion = None  # a legal move replaces it
         try:
             raw_uci = _phantom_to_uci(payload_str)
             if raw_uci and len(raw_uci) >= 4:
                 rotated_uci = _rotate_uci_180(raw_uci)
                 # Build legality-ranked candidates: prefer as-is when both legal.
                 candidates: list[tuple[str, chess.Move, str]] = []
+                promotion: str | None = None
+                may_move = self._human_may_move()
                 for label, candidate_uci in (("as-is", raw_uci), ("rotated", rotated_uci)):
                     if candidate_uci == raw_uci and label == "rotated":
                         continue  # identical (palindromic) — skip duplicate try
@@ -1091,103 +1107,31 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
                         _mv = chess.Move.from_uci(candidate_uci)
                     except Exception:
                         continue
+                    if not may_move:
+                        continue
                     if _mv in self._board.legal_moves:
                         candidates.append((candidate_uci, _mv, label))
-                if candidates:
+                    elif chess.Move.from_uci(candidate_uci[:4] + "q") in self._board.legal_moves:
+                        promotion = candidate_uci[:4]
+                        break  # same ranking: the as-is reading wins
+                if candidates:  # an as-is move outranks a rotated promotion
                     uci, mv, chosen_label = candidates[0]
-                    self._board.push(mv)
-                    # M2: remember this applied move so
-                    # a firmware double-fire arriving in
-                    # the next MOVE_DEDUP_WINDOW_SECONDS
-                    # is recognised as a refire.
-                    self._last_applied_move_uci = uci
-                    self._last_applied_move_ts = self.hass.loop.time()
-                    self._state["live_fen"] = self._board.board_fen()
-                    self._state["last_move"] = uci
-                    grid = self._build_phantom_matrix_from_fen(self._board.fen())
-                    self._state["piece_grid"] = grid
-                    self._state["piece_count"] = sum(1 for c in grid if c != ".")
-                    self._state["matrix_last_updated"] = self._state["firmware_last_move_updated"]
-                    # Update CLEAN: Match parser's cache so subsequent
-                    # firmware "match" notifications don't revert live_fen
-                    # to a stale earlier snapshot target.
-                    self._last_target_fen = self._board.board_fen()
-                    # Human-move TTS: don't announce the move itself
-                    # (player just made it), but DO announce check/mate
-                    # events triggered by the move. Active-game gate
-                    # excludes sculpture-mode echoes.
-                    if self._should_announce_active_game():
-                        event_speech = self._post_move_event_speech()
-                        if event_speech:
-                            self.hass.async_create_task(
-                                self._announce_via_tts(event_speech)
-                            )
                     _LOGGER.debug(
                         "DISCOVERY: applied %s (raw=%s, rotated=%s, chosen=%s)",
                         uci, raw_uci, rotated_uci, chosen_label,
                     )
-                    # FIX (2026-05-14, post-Efraín-doc audit):
-                    # ONLY queue moves that passed the legality check —
-                    # and queue the resolved UCI (not raw payload_str).
-                    # Previously the queue insertion was UNCONDITIONAL
-                    # right after this if/else, which meant illegal moves
-                    # (e.g. firmware sensor-echoes of AI moves like the
-                    # AI-piece-just-moved triggering "M 1 e4-e2" notifications
-                    # for a black e7→e5 move with the 180° rotation) got
-                    # POSTed to Lichess → rejection cascade. By moving the
-                    # queue insert inside `if candidates:` and storing the
-                    # already-disambiguated UCI, _drain_physical_move_queue
-                    # also no longer needs to re-parse via _phantom_to_uci.
-                    if self._local_game_active:
-                        self._record_and_analyze_local_move(mv, not self._board.turn)
-                        if self._board.is_game_over():
-                            self._finish_local_game()
-                            return
-                        # Funnel through the
-                        # serialized replacement
-                        # helper so we can't race
-                        # against an in-flight AI
-                        # turn that's already
-                        # scheduled by some other
-                        # path. The lambda wraps
-                        # the async call so
-                        # call_soon_threadsafe
-                        # doesn't receive a
-                        # coroutine.
-                        self.hass.loop.call_soon_threadsafe(
-                            lambda: self.hass.loop.create_task(
-                                self._replace_local_game_task(
-                                    name=f"{DOMAIN}_local_ai_after_human",
-                                ),
-                                name=f"{DOMAIN}_local_ai_replace_after_human",
-                            )
-                        )
-                    elif self._two_player_active:
-                        # v0.4-beta2 two-player recording: analyze the just-pushed move
-                        # (eval meter, classification glyphs, move history via the shared
-                        # learning-view pipeline) and check for game end. No AI or Lichess
-                        # response — both sides are humans moving the physical pieces.
-                        _mover_white = (self._board.turn == chess.BLACK)
-                        self.hass.loop.call_soon_threadsafe(
-                            self._record_and_analyze_local_move, mv, _mover_white
-                        )
-                        if self._board.is_game_over():
-                            self.hass.loop.call_soon_threadsafe(
-                                lambda: self.hass.loop.create_task(
-                                    self._finalize_two_player_game(),
-                                    name=f"{DOMAIN}_two_player_finalize",
-                                )
-                            )
-                    elif self._game_id:
-                        self.hass.loop.call_soon_threadsafe(
-                            self._physical_move_queue.put_nowait, uci
-                        )
-                        self.hass.loop.call_soon_threadsafe(
-                            lambda: self.hass.loop.create_task(
-                                self._drain_physical_move_queue(),
-                                name=f"{DOMAIN}_lichess_drain",
-                            )
-                        )
+                    if self._commit_human_move(uci, mv):
+                        return
+                elif promotion:
+                    # The sensors cannot tell which piece the pawn becomes.
+                    # Hold the move, unverified, until the player chooses.
+                    self._hold_promotion(promotion, announce=promotion != held_promotion)
+                    return
+                elif held_promotion:
+                    # Swapping the pawn for the new piece can be reported too.
+                    # Only a legal move replaces a promotion being chosen.
+                    self._hold_promotion(held_promotion, announce=False)
+                    return
                 else:
                     _LOGGER.warning(
                         "DISCOVERY: neither raw=%s nor rotated=%s is legal in current position; recording firmware_last_move only — NOT queuing to Lichess",
@@ -1227,6 +1171,150 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
             lambda: self.hass.loop.create_task(_ack())
         )
 
+    def _human_may_move(self) -> bool:
+        """False while the computer or the online opponent is to move.
+
+        A frame for the other side is a sensor report of the opponent's piece
+        or the rook half of the player's own castling, never a move to record.
+        Two-player, spectator and idle boards accept either colour.
+        """
+        if self._ai_vs_ai_active or self._sculpture_active or self._two_player_active:
+            return True
+        if not (self._local_game_active or self._game_id):
+            return True
+        return self._our_color is None or self._board.turn == self._our_color
+
+    @property
+    def promotion_pending(self) -> str | None:
+        """From/to squares of a pawn waiting for its promotion piece."""
+        pending: tuple[str, str] | None = getattr(self, "_pending_promotion", None)
+        if pending is None or pending[0] != self._board.fen():
+            return None
+        return pending[1]
+
+    def _hold_promotion(self, uci: str, *, announce: bool) -> None:
+        self._pending_promotion = (self._board.fen(), uci)
+        self.async_set_updated_data(dict(self._state))
+        if announce and self._should_announce_active_game():
+            self.hass.async_create_task(self._announce_via_tts(
+                "Choose the promotion piece on the dashboard."
+            ))
+
+    async def _complete_promotion(self, uci: str) -> None:
+        """Record a promotion already made on the board with the chosen piece."""
+        if self.paused:
+            raise RuntimeError("Resume the game before making a move")
+        # GAME opcode 3 verifies a move; a piece letter verifies a promotion.
+        await self._phantom_send_movement_verify(uci[4].upper())
+        if self.promotion_pending != uci[:4]:
+            raise RuntimeError("The position changed before the promotion was recorded")
+        self._pending_promotion = None
+        self._commit_human_move(uci, chess.Move.from_uci(uci))
+        self.async_set_updated_data(dict(self._state))
+
+    def _commit_human_move(self, uci: str, mv: chess.Move) -> bool:
+        """Record a legal move the player made on the board and hand over the turn.
+
+        MUST run on the event loop. Returns True when it ended a local game.
+        """
+        self._board.push(mv)
+        # M2: remember this applied move so
+        # a firmware double-fire arriving in
+        # the next MOVE_DEDUP_WINDOW_SECONDS
+        # is recognised as a refire.
+        self._last_applied_move_uci = uci
+        self._last_applied_move_ts = self.hass.loop.time()
+        self._state["live_fen"] = self._board.board_fen()
+        self._state["last_move"] = uci
+        grid = self._build_phantom_matrix_from_fen(self._board.fen())
+        self._state["piece_grid"] = grid
+        self._state["piece_count"] = sum(1 for c in grid if c != ".")
+        self._state["matrix_last_updated"] = self._state.get("firmware_last_move_updated")
+        # Update CLEAN: Match parser's cache so subsequent
+        # firmware "match" notifications don't revert live_fen
+        # to a stale earlier snapshot target.
+        self._last_target_fen = self._board.board_fen()
+        # Human-move TTS: don't announce the move itself
+        # (player just made it), but DO announce check/mate
+        # events triggered by the move. Active-game gate
+        # excludes sculpture-mode echoes.
+        if self._should_announce_active_game():
+            event_speech = self._post_move_event_speech()
+            if event_speech:
+                self.hass.async_create_task(
+                    self._announce_via_tts(event_speech)
+                )
+        # FIX (2026-05-14, post-Efraín-doc audit):
+        # ONLY queue moves that passed the legality check —
+        # and queue the resolved UCI (not raw payload_str).
+        # Previously the queue insertion was UNCONDITIONAL
+        # right after this if/else, which meant illegal moves
+        # (e.g. firmware sensor-echoes of AI moves like the
+        # AI-piece-just-moved triggering "M 1 e4-e2" notifications
+        # for a black e7→e5 move with the 180° rotation) got
+        # POSTed to Lichess → rejection cascade. By moving the
+        # queue insert inside `if candidates:` and storing the
+        # already-disambiguated UCI, _drain_physical_move_queue
+        # also no longer needs to re-parse via _phantom_to_uci.
+        if self._local_game_active:
+            self._record_and_analyze_local_move(mv, not self._board.turn)
+            if self._board.is_game_over():
+                self._finish_local_game()
+                return True
+            # Funnel through the
+            # serialized replacement
+            # helper so we can't race
+            # against an in-flight AI
+            # turn that's already
+            # scheduled by some other
+            # path. The lambda wraps
+            # the async call so
+            # call_soon_threadsafe
+            # doesn't receive a
+            # coroutine.
+            self.hass.loop.call_soon_threadsafe(
+                lambda: self.hass.loop.create_task(
+                    self._replace_local_game_task(
+                        name=f"{DOMAIN}_local_ai_after_human",
+                    ),
+                    name=f"{DOMAIN}_local_ai_replace_after_human",
+                )
+            )
+        elif self._two_player_active:
+            # v0.4-beta2 two-player recording: analyze the just-pushed move
+            # (eval meter, classification glyphs, move history via the shared
+            # learning-view pipeline) and check for game end. No AI or Lichess
+            # response — both sides are humans moving the physical pieces.
+            _mover_white = (self._board.turn == chess.BLACK)
+            self.hass.loop.call_soon_threadsafe(
+                self._record_and_analyze_local_move, mv, _mover_white
+            )
+            if self._board.is_game_over():
+                self.hass.loop.call_soon_threadsafe(
+                    lambda: self.hass.loop.create_task(
+                        self._finalize_two_player_game(),
+                        name=f"{DOMAIN}_two_player_finalize",
+                    )
+                )
+        elif self._game_id:
+            self.hass.loop.call_soon_threadsafe(
+                self._physical_move_queue.put_nowait, uci
+            )
+            self.hass.loop.call_soon_threadsafe(
+                lambda: self.hass.loop.create_task(
+                    self._drain_physical_move_queue(),
+                    name=f"{DOMAIN}_lichess_drain",
+                )
+            )
+        return False
+
+    def _replay_held_frame(self, payload_str: str, board: chess.Board) -> None:
+        """Apply a move the player made while the opponent's piece was moving."""
+        client = self._ble_client
+        if client is None or self._board is not board or self._board.turn != self._our_color:
+            return
+        self._apply_move_frame(payload_str, UUID_GAME, client, 0x03)
+
     def _maybe_replay_pending_settle_frame(
         self, u: str, client: Any, opcode_byte: int | None
     ) -> None:
@@ -1246,7 +1334,11 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
             return
         # Only release once the window has genuinely cleared/trimmed to expiry;
         # while still armed, keep holding (a later real frame or 0x0c releases it).
-        if self.hass.loop.time() < self._activation_settle_until:
+        # The operation that owns the lock decides what its frames mean.
+        if (
+            self.hass.loop.time() < self._activation_settle_until
+            or self._physical_operation_lock.locked()
+        ):
             return
         payload_str, stashed_at = pending
         self._pending_settle_frame = None  # one-shot: clear before replay
@@ -2090,21 +2182,13 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
         # move loop can't fight the re-home snapshot below. The loop honors
         # these flags and exits on its next iteration; cancel the task too so a
         # mid-`apply_ai_move` await returns promptly.
-        stop_local = self._sculpture_active or self._ai_vs_ai_active or self._local_game_active
-        self._sculpture_active = False
-        self._ai_vs_ai_active = False
-        if stop_local:
-            self._local_game_active = False
-            self._state["local_game_active"] = False
-            self._state["lichess_game_id"] = None
-            if self._local_game_task and not self._local_game_task.done():
-                self._local_game_task.cancel()
-            # Idle the firmware (SELECT_MODE 3) so it isn't left in a
-            # playlist/chess-play state that ignores the re-home.
-            try:
-                await self._ble_write(UUID_SELECT_MODE, b"3")
-            except Exception:  # noqa: BLE001
-                pass
+        # `async_stop_local_game` also closes the saved game, so an ended game
+        # is not offered for resume, and idles the firmware (SELECT_MODE 3).
+        if self._sculpture_active or self._ai_vs_ai_active or self._local_game_active:
+            await self.async_stop_local_game()
+        else:
+            self._clear_puzzle()
+            self._clear_drill()
 
         # Fix C (live 2026-07-08): a "Back to modes" tap during an active
         # Lichess game means "I'm done" — but it used to leave the server game
@@ -2193,6 +2277,10 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
         except (ValueError, chess.InvalidMoveError) as err:
             raise ValueError(f"Invalid UCI move {uci!r}: {err}") from err
 
+        if self.promotion_pending == uci[:4] and move in self._board.legal_moves:
+            await self._complete_promotion(uci)
+            return
+
         if not (self._local_game_active or self._game_id):
             raise RuntimeError(
                 "No active game — start a game before executing dashboard moves"
@@ -2224,7 +2312,13 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
         # move except the TTS speech is "AI move" framing. That's fine
         # for now (the move announcement is informational either way);
         # if it bothers users we can plumb a "suppress_speech" flag.
-        if not await self.async_phantom_apply_ai_move(uci):
+        confirmed = False
+        try:
+            confirmed = await self.async_phantom_apply_ai_move(uci)
+        finally:
+            if not confirmed and self._state.get("physical_operation") == "uncertain":
+                self._interrupt_local_game()
+        if not confirmed:
             raise RuntimeError("The board did not confirm this move; play is paused")
 
         # Backend notification.
@@ -2259,10 +2353,28 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
             # already scheduled by the discovery callback path.
             await self._replace_local_game_task(name=f"{DOMAIN}_local_ai_dashboard")
 
+    def _interrupt_local_game(self) -> None:
+        """Stop a local game whose last movement the board did not confirm.
+
+        The saved game stays unfinished, so Resume can put the board back.
+        """
+        if not self._local_game_active:
+            return
+        self._local_game_active = False
+        self._state["local_game_active"] = False
+        self.paused = True
+        self._state["game_status"] = STATUS_PAUSED
+        self._refresh_library_state()
+        self.async_set_updated_data(dict(self._state))
+
     async def async_takeback(self, count: int = 1) -> None:
         """Serialize undo with physical moves and preserve state until confirmed."""
         if self._physical_operation_lock.locked():
             raise RuntimeError("The board is still moving. Wait before undoing a move.")
+        puzzle = getattr(self, "_puzzle", None)
+        if (puzzle is not None and puzzle.status == "active"
+                and self._board.turn == self._our_color):
+            raise RuntimeError("A puzzle takes back wrong moves itself")
         async with self._physical_operation_lock:
             completed = await self._async_takeback(count)
         if (completed and self._local_game_active and not self.paused
@@ -2349,6 +2461,10 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
                 )
                 return False
 
+            # Lichess rewinds to the player's own turn, whatever was asked for:
+            # two plies on their turn, one while the opponent is to move.
+            count = 2 if self._board.turn == self._our_color else 1
+
         # Prepare a target without mutating the current rules position.
         target = self._board.copy()
         popped = 0
@@ -2398,6 +2514,8 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
             self.paused = True
             self._state["game_status"] = STATUS_PAUSED
             self._state["physical_operation"] = "uncertain"
+            self._queue_checkpoint("uncertain")
+            self._interrupt_local_game()
             self.async_set_updated_data(dict(self._state))
             raise
         finally:
@@ -2438,12 +2556,19 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
         """Pause or resume the board mechanism."""
         if not paused and self._state.get("physical_operation") == "uncertain":
             raise RuntimeError("The last movement is unconfirmed. Check and reset the board before resuming.")
+        # Mode 3 = pause, mode 2 = chess play
+        mode = b"3" if paused else str(MODE_CHESS_PLAY).encode()
+        if not paused:
+            # Stay paused if the board can't be told: play would not restart.
+            await self._ble_write(UUID_SELECT_MODE, mode)
         self._play_revision += 1
         self.paused = paused
         self._state["game_status"] = STATUS_PAUSED if paused else STATUS_PLAYING
-        # Mode 3 = pause, mode 2 = chess play
-        mode = 3 if paused else MODE_CHESS_PLAY
-        await self._ble_write(UUID_SELECT_MODE, str(mode).encode())
+        if paused:
+            try:
+                await self._ble_write(UUID_SELECT_MODE, mode)
+            except Exception as err:  # noqa: BLE001 — a lost link can't undo a pause
+                _LOGGER.warning("Paused, but the board was not told: %s", err)
         self.async_set_updated_data(dict(self._state))
         if (not paused and self._local_game_active
                 and self._our_color is not None and self._board.turn != self._our_color
@@ -2513,6 +2638,8 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
 
         # Reset internal python-chess state.
         self._board = chess.Board()
+        # A finished game's result describes a position that is gone.
+        self._state["game_status"] = STATUS_IDLE
         self._state["live_fen"] = self._board.board_fen()
         self._state["last_move"] = None
         grid = self._build_phantom_matrix_from_fen(self._board.fen())
@@ -2638,7 +2765,9 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
         # Build the set of UCIs the firmware may emit \x03M for. Primary +
         # 180°-rotated form (firmware rotates black-piece events). For
         # castling, also include the rook's primary + rotated UCI.
-        echo_ucis: set[str] = {uci, _rotate_uci_180(uci)}
+        # Reports name only squares, so a promotion echoes without its piece.
+        squares = uci[:4]
+        echo_ucis: set[str] = {uci, _rotate_uci_180(uci), squares, _rotate_uci_180(squares)}
         if mv is not None and pre_move_board is not None:
             try:
                 if pre_move_board.is_castling(mv):
@@ -2698,6 +2827,7 @@ class PhantomChessCoordinator(DrillModeMixin, PuzzleModeMixin, LocalSessionMixin
             return False
         if not raw or len(raw) < 4:
             return False
+        last = last[:4]  # reports carry no promotion piece
         # {raw, rotate(raw)} vs last covers both report orientations, because
         # rotate_180 is an involution.
         return raw == last or _rotate_uci_180(raw) == last
